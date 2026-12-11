@@ -3,7 +3,7 @@ title: "Keycloak の Shared Signals Framework (SSF) 拡張をローカルでた�
 emoji: "📡"
 type: "tech" # tech: 技術記事 / idea: アイデア
 topics: ["keycloak", "openid", "ssf", "caep", "security"]
-published: false
+published: true
 ---
 
 本投稿は、Keycloak に OpenID Shared Signals Framework (SSF) のサポートを追加する PoC 拡張 [identitytailor/keycloak-ssf-support](https://github.com/identitytailor/keycloak-ssf-support) をローカルで動かし、Keycloak を **Transmitter** として CAEP のイベントを PUSH / POLL で受け取るまでを試した際のメモです。
@@ -136,16 +136,12 @@ SSF 仕様上、メタデータは `/.well-known/ssf-configuration/{issuer の�
 
 ### 4. SSF イベントリスナーの有効化
 
-Keycloak のイベントを SSF のイベントに変換するのは `ssf-events` という Event Listener です。インポートされる `ssf-demo` Realm では有効になっていないため、Admin REST API (もしくは管理コンソールの Realm settings > Events) から追加します。**これを忘れるとログアウトしても何も配信されません。**
+Keycloak のイベントを SSF のイベントに変換するのは `ssf-events` という Event Listener です。インポートされる `ssf-demo` Realm では有効になっていないため、管理コンソール (`http://localhost:18080/auth/admin`、`admin` / `admin`) から追加します。**これを忘れるとログアウトしても何も配信されません。**
 
-```sh
-ADMIN_TOKEN=$(curl -s -X POST $KC/realms/master/protocol/openid-connect/token \
-  -d grant_type=password -d client_id=admin-cli -d username=admin -d password=admin | jq -r .access_token)
+- `ssf-demo` Realm を選択
+- Realm settings > **Events** タブ > **Event listeners** で `ssf-events` を追加して **Save**
 
-curl -s -X PUT $KC/admin/realms/ssf-demo/events/config \
-  -H "Authorization: Bearer $ADMIN_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"eventsListeners":["jboss-logging","ssf-events"]}'
-```
+![Realm settings の Event listeners に ssf-events を追加](/images/d2faa21c51ea3c/realm-event-listeners.png)
 
 現時点の実装では、Keycloak のイベントは以下のように CAEP イベントに変換されます。
 
@@ -213,11 +209,19 @@ python3 receiver.py 8909
 
 ### 6. Receiver 用のアクセストークンを取得
 
-Stream 管理 API などは Bearer トークンで保護されています。今回は簡易的に `ssf-demo` Realm の `admin-cli` クライアントと、デモ用ユーザー `tester` (パスワード `test`) でトークンを取得します。
+Stream 管理 API などは Bearer トークンで保護されています。Receiver を表すクライアントを `ssf-demo` Realm に作成し、Client Credentials Grant でトークンを取得します。
+
+- 管理コンソールの `ssf-demo` Realm で Clients > **Create client**
+  - Client ID: `ssf-receiver`
+  - Client authentication: **On**
+  - Authentication flow: **Service accounts roles** のみチェック (Standard flow などは外す)
+- 作成後、**Credentials** タブの Client Secret をコピー
 
 ```sh
+export CLIENT_SECRET='<コピーした Client Secret>'
+
 TOKEN=$(curl -s -X POST $ISSUER/protocol/openid-connect/token \
-  -d grant_type=password -d client_id=admin-cli -d username=tester -d password=test | jq -r .access_token)
+  -d grant_type=client_credentials -d client_id=ssf-receiver -d client_secret=$CLIENT_SECRET | jq -r .access_token)
 ```
 
 :::message alert
@@ -249,14 +253,14 @@ SID=$(jq -r .stream_id push-stream.json)
 
 ```json
 {
-  "stream_id": "2eaa6d70-c16c-4a63-876f-19b18611cba0",
+  "stream_id": "dc65346d-f2e6-4770-a257-11a30993b810",
   "iss": "http://localhost:18080/auth/realms/ssf-demo",
   "aud": [
-    "admin-cli"
+    "ssf-receiver"
   ],
   "events_supported": [
-    "https://schemas.openid.net/secevent/caep/event-type/credential-change",
-    "https://schemas.openid.net/secevent/caep/event-type/session-revoked"
+    "https://schemas.openid.net/secevent/caep/event-type/session-revoked",
+    "https://schemas.openid.net/secevent/caep/event-type/credential-change"
   ],
   "events_requested": [
     "https://schemas.openid.net/secevent/caep/event-type/session-revoked",
@@ -275,7 +279,7 @@ SID=$(jq -r .stream_id push-stream.json)
 }
 ```
 
-`aud` にはトークンを取得したクライアント (`admin-cli`) が、`events_delivered` には要求したイベントのうち Transmitter がサポートしているものが設定されています。
+`aud` にはトークンを取得したクライアント (`ssf-receiver`) が、`events_delivered` には要求したイベントのうち Transmitter がサポートしているものが設定されています。
 
 :::message
 `authorization_header` の値は、配信時に `Authorization: Bearer <値>` として送信されます。`Bearer ` を含めて指定すると `Bearer Bearer ...` になってしまうので注意してください。
@@ -298,7 +302,7 @@ curl -s -X POST $ISSUER/ssf/verify \
 Receiver 側に以下のように Verification イベントの SET が届きます。
 
 ```
-=== 2026-12-12T01:25:51 POST /ssf/push
+=== 2026-12-12T02:21:11 POST /ssf/push
 Authorization: Bearer dummyPushToken
 Content-Type:  application/secevent+jwt
 JWS header: {
@@ -307,20 +311,20 @@ JWS header: {
   "kid": "siVCeLj2wdgrMJf_harU-rtKqRLzErCMIRs3YvOdVXg"
 }
 SET payload: {
-  "jti": "eabda56f-88fb-4ed1-8de5-62479e4a08bb",
+  "jti": "9f07bce9-59c4-4d71-93e2-736e4db3bd05",
   "iss": "http://localhost:18080/auth/realms/ssf-demo",
-  "iat": 1797006351,
-  "aud": "admin-cli",
+  "iat": 1797009671,
+  "aud": "ssf-receiver",
   "sub_id": {
     "format": "opaque",
-    "id": "2eaa6d70-c16c-4a63-876f-19b18611cba0"
+    "id": "dc65346d-f2e6-4770-a257-11a30993b810"
   },
   "events": {
     "https://schemas.openid.net/secevent/ssf/event-type/verification": {
       "state": "hello-ssf"
     }
   },
-  "txn": "fef495da-06b2-43ee-bc6c-537bbd3670b0"
+  "txn": "1b66907a-2ccc-4a3c-a855-2ba4d4efc435"
 }
 ```
 
@@ -328,22 +332,14 @@ SET payload: {
 
 ### 9. ログアウトで session-revoked を受け取る
 
-いよいよ Keycloak のイベントを SSF イベントとして配信させます。`tester` でログインしてセッションを作成し、そのままログアウトします。
+いよいよ Keycloak のイベントを SSF イベントとして配信させます。ブラウザで Account Console (`http://localhost:18080/auth/realms/ssf-demo/account`) を開いて `tester` / `test` でログインし、画面右上のユーザー名 (`Theo Tester`) のメニューから **Sign out** します。
 
-```sh
-RT=$(curl -s -X POST $ISSUER/protocol/openid-connect/token \
-  -d grant_type=password -d client_id=admin-cli -d username=tester -d password=test | jq -r .refresh_token)
-
-curl -s -X POST $ISSUER/protocol/openid-connect/logout \
-  -d client_id=admin-cli -d refresh_token=$RT
-```
-
-Account Console (`http://localhost:18080/auth/realms/ssf-demo/account`) にブラウザで `tester` / `test` でログインし、画面からサインアウトしても同様です。
+![Account Console の Sign out メニュー](/images/d2faa21c51ea3c/account-console-sign-out.png)
 
 Receiver に CAEP の `session-revoked` イベントが届きます。
 
 ```
-=== 2026-12-12T01:25:52 POST /ssf/push
+=== 2026-12-12T02:22:55 POST /ssf/push
 Authorization: Bearer dummyPushToken
 Content-Type:  application/secevent+jwt
 JWS header: {
@@ -352,13 +348,13 @@ JWS header: {
   "kid": "siVCeLj2wdgrMJf_harU-rtKqRLzErCMIRs3YvOdVXg"
 }
 SET payload: {
-  "jti": "3b205890-b35c-4020-91b7-a0cab901400a",
+  "jti": "a125083a-bf61-4e9d-8cb3-3d629b9d00ad",
   "iss": "http://localhost:18080/auth/realms/ssf-demo",
-  "iat": 1797006352,
+  "iat": 1797009775,
   "sub_id": {
     "session": {
       "format": "opaque",
-      "id": "8a7b1670-c7fc-2a89-a71a-faf1ffcf54a7"
+      "id": "544434bd-bfa5-1ea6-061f-e31634bd3445"
     },
     "format": "complex",
     "user": {
@@ -369,13 +365,13 @@ SET payload: {
   },
   "events": {
     "https://schemas.openid.net/secevent/caep/event-type/session-revoked": {
-      "event_timestamp": 1797006352,
+      "event_timestamp": 1797009775,
       "reason_admin": {
         "en": "User logout"
       }
     }
   },
-  "txn": "a925841f-8aeb-450f-a8c5-ab90cb74772c"
+  "txn": "ae723e99-0b6f-4b68-8393-56e490b781dd"
 }
 ```
 
@@ -399,7 +395,7 @@ PSID=$(curl -s -X POST $ISSUER/ssf/streams \
   }' | jq -r .stream_id)
 ```
 
-再度ログイン・ログアウトしてイベントを発生させてから、Poll エンドポイントにリクエストします。
+再度 Account Console にログインして Sign out し、イベントを発生させてから Poll エンドポイントにリクエストします。
 
 ```sh
 curl -s -X POST "$ISSUER/ssf/streams/poll?stream_id=$PSID" \
@@ -410,7 +406,7 @@ curl -s -X POST "$ISSUER/ssf/streams/poll?stream_id=$PSID" \
 ```json
 {
   "sets": {
-    "1e248caa-5f8e-4998-a4b5-5cb635ff3f1b": "eyJhbGciOiJSUzI1NiIsInR5cCIgOiAic2VjZXZlbnQrand0Iiwia2lkIiA6ICJzaVZDZUxqMndkZ3JNSmZfaGFyVS1ydEtxUkx6RXJDTUlSczNZdk9kVlhn..."
+    "597f5add-9acc-4b89-a5f6-3af2f2dab66d": "eyJhbGciOiJSUzI1NiIsInR5cCIgOiAic2VjZXZlbnQrand0Iiwia2lkIiA6ICJzaVZDZUxqMndkZ3JNSmZfaGFyVS1ydEtxUkx6RXJDTUlSczNZdk9kVlhn..."
   },
   "moreAvailable": false
 }
