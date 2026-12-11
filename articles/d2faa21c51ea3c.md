@@ -291,7 +291,7 @@ SID=$(jq -r .stream_id push-stream.json)
 
 ### 8. Verification
 
-SSF には、Stream が正しく疎通しているかを確認するための Verification の仕組みがあります。Receiver が `state` を指定して要求すると、Transmitter はその `state` を含む Verification イベントを配信します。
+SSF には、Stream が正しく疎通しているかを確認するための [Verification](https://openid.net/specs/openid-sharedsignals-framework-1_0.html#section-8.1.4) の仕組みがあります。Receiver が `state` を指定して要求すると、Transmitter はその `state` を含む Verification イベントを配信します。
 
 ```sh
 curl -s -X POST $ISSUER/ssf/verify \
